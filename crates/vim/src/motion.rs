@@ -2347,22 +2347,40 @@ fn end_of_document(
 fn matching_tag(map: &DisplaySnapshot, head: DisplayPoint) -> Option<DisplayPoint> {
     let inner = crate::object::surrounding_html_tag(map, head, head..head, false)?;
     let outer = crate::object::surrounding_html_tag(map, head, head..head, true)?;
+    let snapshot = map.buffer_snapshot();
 
     if head > outer.start && head < inner.start {
         let mut offset = inner.end.to_offset(map, Bias::Left);
-        for c in map.buffer_snapshot().chars_at(offset) {
-            if c == '/' || c == '\n' || c == '>' {
+        let mut chars = snapshot.chars_at(offset);
+        while let Some(c) = chars.next() {
+            if c == '<' {
+                let slash_offset = offset + c.len_utf8();
+                if snapshot.chars_at(slash_offset).next() == Some('/') {
+                    return Some(slash_offset.to_display_point(map));
+                }
                 return Some(offset.to_display_point(map));
             }
             offset += c.len_utf8();
         }
     } else {
         let mut offset = outer.start.to_offset(map, Bias::Left);
-        for c in map.buffer_snapshot().chars_at(offset) {
-            offset += c.len_utf8();
-            if c == '<' || c == '\n' {
-                return Some(offset.to_display_point(map));
+        let mut chars = snapshot.chars_at(offset);
+        while let Some(c) = chars.next() {
+            if c == '<' {
+                let mut target_offset = offset + c.len_utf8();
+                loop {
+                    let mut next_chars = snapshot.chars_at(target_offset);
+                    let Some(next) = next_chars.next() else {
+                        return Some(target_offset.to_display_point(map));
+                    };
+                    if next == '/' || next.is_whitespace() {
+                        target_offset += next.len_utf8();
+                        continue;
+                    }
+                    return Some(target_offset.to_display_point(map));
+                }
             }
+            offset += c.len_utf8();
         }
     }
 
@@ -3383,6 +3401,41 @@ mod test {
                 </div>
             );
         }"});
+    }
+
+    #[gpui::test]
+    async fn test_matching_tags_multiple_roundtrips(cx: &mut gpui::TestAppContext) {
+        let mut cx = VimTestContext::new_html(cx).await;
+
+        // Ensure repeated % toggles between opening and closing tags.
+        cx.set_state(indoc! {r"<hˇtml></html>"}, Mode::Normal);
+        cx.simulate_keystrokes("%");
+        cx.assert_editor_state(indoc! {r"<html><ˇ/html>"});
+
+        cx.simulate_keystrokes("%");
+        cx.assert_editor_state(indoc! {r"<ˇhtml></html>"});
+
+        cx.simulate_keystrokes("%");
+        cx.assert_editor_state(indoc! {r"<html><ˇ/html>"});
+
+        cx.simulate_keystrokes("%");
+        cx.assert_editor_state(indoc! {r"<ˇhtml></html>"});
+
+        // Nested tags
+        cx.set_state(indoc! {r"<div><spˇan>text</span></div>"}, Mode::Normal);
+        cx.simulate_keystrokes("%");
+        cx.assert_editor_state(indoc! {r"<div><span>text<ˇ/span></div>"});
+
+        cx.simulate_keystrokes("%");
+        cx.assert_editor_state(indoc! {r"<div><ˇspan>text</span></div>"});
+
+        // Starting from closing tag
+        cx.set_state(indoc! {r"<body></bodˇy>"}, Mode::Normal);
+        cx.simulate_keystrokes("%");
+        cx.assert_editor_state(indoc! {r"<ˇbody></body>"});
+
+        cx.simulate_keystrokes("%");
+        cx.assert_editor_state(indoc! {r"<body><ˇ/body>"});
     }
 
     #[gpui::test]

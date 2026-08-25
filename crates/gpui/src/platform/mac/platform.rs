@@ -195,6 +195,12 @@ impl MacPlatform {
         #[cfg(not(feature = "font-kit"))]
         let text_system = Arc::new(crate::NoopTextSystem::new());
 
+        if !headless {
+            // Initialize AppKit before querying TIS. Calling TIS first leaves input contexts in
+            // nonactivating panels unable to start marked-text composition.
+            let _: id = unsafe { msg_send![APP_CLASS, sharedApplication] };
+        }
+
         let keyboard_layout = MacKeyboardLayout::new();
         let keyboard_mapper = Rc::new(MacKeyboardMapper::new(keyboard_layout.id()));
 

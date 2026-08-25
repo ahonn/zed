@@ -11,10 +11,10 @@ use crate::{
 use block::ConcreteBlock;
 use cocoa::{
     appkit::{
-        NSAppKitVersionNumber, NSAppKitVersionNumber12_0, NSApplication, NSBackingStoreBuffered,
+        NSApplication, NSBackingStoreBuffered,
         NSColor, NSEvent, NSEventModifierFlags, NSFilenamesPboardType, NSPasteboard, NSScreen,
-        NSView, NSViewHeightSizable, NSViewWidthSizable, NSVisualEffectMaterial,
-        NSVisualEffectState, NSVisualEffectView, NSWindow, NSWindowButton,
+        NSView, NSViewHeightSizable, NSViewWidthSizable, NSVisualEffectBlendingMode,
+        NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindow, NSWindowButton,
         NSWindowCollectionBehavior, NSWindowOcclusionState, NSWindowOrderingMode,
         NSWindowStyleMask, NSWindowTitleVisibility,
     },
@@ -1270,7 +1270,14 @@ impl PlatformWindow for MacWindow {
             };
             this.native_window.setBackgroundColor_(background_color);
 
-            if NSAppKitVersionNumber < NSAppKitVersionNumber12_0 {
+            // cmdspace patch: always the WindowServer route. An
+            // `NSVisualEffectView` paints its own opaque glass over the
+            // desktop, so the window's alpha stops meaning anything — measured
+            // against Raycast on one wallpaper, this window came out fully
+            // opaque where Raycast's was 0.79. `CGSSetWindowBackgroundBlurRadius`
+            // blurs what is behind the window and leaves the compositing to the
+            // window's own alpha, which is what Raycast looks like it does.
+            if true {
                 // Whether `-[NSVisualEffectView respondsToSelector:@selector(_updateProxyLayer)]`.
                 // On macOS Catalina/Big Sur `NSVisualEffectView` doesn’t own concrete sublayers
                 // but uses a `CAProxyLayer`. Use the legacy WindowServer API.
@@ -2500,24 +2507,26 @@ unsafe fn display_id_for_screen(screen: id) -> CGDirectDisplayID {
 extern "C" fn blurred_view_init_with_frame(this: &Object, _: Sel, frame: NSRect) -> id {
     unsafe {
         let view = msg_send![super(this, class!(NSVisualEffectView)), initWithFrame: frame];
-        // Use a colorless semantic material. The default value `AppearanceBased`, though not
-        // manually set, is deprecated.
-        NSVisualEffectView::setMaterial_(view, NSVisualEffectMaterial::Selection);
+        // cmdspace patch: `Selection` is a colourless material and the layer
+        // scrubbing below leaves the glass with nothing of its own, which is
+        // why a `Blurred` window here reads fully opaque while Raycast's is
+        // ~0.79. `HudWindow` is the material a floating panel is meant to use.
+        NSVisualEffectView::setMaterial_(view, NSVisualEffectMaterial::HudWindow);
         NSVisualEffectView::setState_(view, NSVisualEffectState::Active);
+        NSVisualEffectView::setBlendingMode_(view, NSVisualEffectBlendingMode::BehindWindow);
         view
     }
 }
 
 extern "C" fn blurred_view_update_layer(this: &Object, _: Sel) {
     unsafe {
+        // cmdspace patch: the upstream body strips the material's own colour,
+        // desktop tint and saturation, which is what makes the glass inert.
         let _: () = msg_send![super(this, class!(NSVisualEffectView)), updateLayer];
-        let layer: id = msg_send![this, layer];
-        if !layer.is_null() {
-            remove_layer_background(layer);
-        }
     }
 }
 
+#[allow(dead_code)]
 unsafe fn remove_layer_background(layer: id) {
     unsafe {
         let _: () = msg_send![layer, setBackgroundColor:nil];
